@@ -1,0 +1,142 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version / tag (e.g. 0.0.1)"
+        required: true
+        type: string
+      prerelease:
+        description: "Mark as prerelease"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  release-linux-amd64:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (SHA-256 compatible)
+        shell: bash
+        env:
+          SERVER_URL: ${{ github.server_url }}
+          REPO: ${{ github.repository }}
+          TOKEN: ${{ github.token }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          rm -rf ./* ./.[!.]* ./..?* 2>/dev/null || true
+          AUTH_HEADER="Authorization: Basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+          git -c "http.extraheader=$AUTH_HEADER" \
+            clone --depth=1 --branch "$REF_NAME" "${SERVER_URL}/${REPO}.git" .
+          git rev-parse --show-object-format
+          git log -1 --oneline
+
+      - name: Validate version
+        id: ver
+        shell: bash
+        env:
+          RAW_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          VER="${RAW_VERSION#v}"
+          if [[ ! "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid semver version: $RAW_VERSION" >&2
+            exit 1
+          fi
+          PLUGIN_VER="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' plugin/plugin.json | head -n1)"
+          if [ "$PLUGIN_VER" != "$VER" ]; then
+            echo "Version mismatch: input=$VER, plugin/plugin.json=$PLUGIN_VER" >&2
+            echo "Bump plugin/plugin.json, native/Cargo.toml, and server/cmd/agy-cu-server/main.go first." >&2
+            exit 1
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "tag=$VER" >> "$GITHUB_OUTPUT"
+
+      - name: Install system build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          SUDO=""
+          if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1; then
+            SUDO="sudo"
+          fi
+          $SUDO apt-get update
+          $SUDO apt-get install -y --no-install-recommends build-essential pkg-config libpipewire-0.3-dev curl jq
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - name: Setup Rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Run tests and build release archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          make test
+          make release-archive
+          ls -lh dist/
+          cat dist/checksums.txt
+
+      - name: Create release and upload assets
+        shell: bash
+        env:
+          API_URL: ${{ github.api_url }}
+          REPO: ${{ github.repository }}
+          TOKEN: ${{ github.token }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          SHA: ${{ github.sha }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          payload="$(jq -n \
+            --arg tag "$TAG" \
+            --arg sha "$SHA" \
+            --arg name "$TAG" \
+            --arg body "Automated release $TAG for Linux (amd64)." \
+            --argjson pre "$PRERELEASE" \
+            '{tag_name: $tag, target_commitish: $sha, name: $name, body: $body, draft: false, prerelease: $pre}')"
+
+          resp="$(curl -fsSL -X POST \
+            -H "Authorization: token $TOKEN" \
+            -H "Accept: application/json" \
+            -H "Content-Type: application/json" \
+            -d "$payload" \
+            "$API_URL/repos/$REPO/releases")"
+
+          rel_id="$(printf '%s' "$resp" | jq -r '.id')"
+          upload_base="$(printf '%s' "$resp" | jq -r '.upload_url // empty' | sed 's/{?name,label}//')"
+          if [ -z "$upload_base" ] || [ "$upload_base" = "null" ]; then
+            upload_base="$API_URL/repos/$REPO/releases/$rel_id/assets"
+          fi
+
+          for file in dist/agy-computer-use-*.tar.gz dist/checksums.txt; do
+            fname="$(basename "$file")"
+            echo "Uploading $fname..."
+            if [[ "$API_URL" == *"api.github.com"* ]]; then
+              curl -fsSL -X POST \
+                -H "Authorization: token $TOKEN" \
+                -H "Content-Type: application/octet-stream" \
+                --data-binary "@$file" \
+                "${upload_base}?name=${fname}" >/dev/null
+            else
+              curl -fsSL -X POST \
+                -H "Authorization: token $TOKEN" \
+                -F "attachment=@$file" \
+                "$API_URL/repos/$REPO/releases/$rel_id/assets?name=${fname}" >/dev/null
+            fi
+          done
+          echo "Published release $TAG (id=$rel_id)"

@@ -1,0 +1,12 @@
+# Build outputs
+/bin/
+/dist/
+/native/target/
+*.tmp
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~

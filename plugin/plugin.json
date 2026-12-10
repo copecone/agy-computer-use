@@ -1,0 +1,11 @@
+{
+  "name": "agy-computer-use",
+  "displayName": "Antigravity Computer Use",
+  "version": "0.0.1",
+  "description": "Fast, high-accuracy multiplatform computer use with explicit sessions, selectable window targeting, Antigravity self-exclusion, and a smooth animated monitor/window control border.",
+  "suggestedPrompts": [
+    "List my open windows and take control of Firefox to check the staging site",
+    "Start a computer use session on my primary monitor and organize the open app",
+    "Select my terminal window and run a quick visual verification"
+  ]
+}

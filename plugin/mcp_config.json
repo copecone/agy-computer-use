@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "agy-computer-use": {
+      "command": "__BIN_DIR__/agy-cu-server",
+      "args": [],
+      "env": {
+        "AGY_CU_NATIVE_BIN": "__BIN_DIR__/agy-cu-native",
+        "AGY_ALLOW_SELF_CONTROL": "0"
+      }
+    }
+  }
+}
